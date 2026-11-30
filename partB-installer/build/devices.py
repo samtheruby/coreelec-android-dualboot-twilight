@@ -407,6 +407,34 @@ def boot_fingerprint_from_img(path):
     return raw[idx + len(_BOOT_FP_KEY):end].decode("latin1").strip() or None
 
 
+# ---------------------------------------------------------------------------
+# Known full OTAs, keyed by the build fingerprint they install
+# ---------------------------------------------------------------------------
+# stage_magisk uses this to fetch the STOCK init_boot for the unit's exact build
+# (build/ota_fetch.py, range requests: ~2 MB, not the 1.2 GB zip) and patch it on the
+# unit with the bundled Magisk -- so a new Xiaomi build needs one line here, not a new
+# pre-patched image. Each URL is a Google-hosted FULL OTA whose metadata post-build
+# equals the key; the sha256 is that OTA's init_boot (also checked against the OTA's
+# own manifest at fetch time). Note an OTA's *title* can name an older version than its
+# post-build (OTA "V816.0.7.0" -> post-build V816.0.11.0): only post-build counts.
+#
+# A build missing here: run google-ota-prober with a slightly OLDER fingerprint to get the
+# latest full-OTA URL, check it with `python build/ota_fetch.py <url> --metadata`, and pass
+# it as --ota-url (or add it here).
+STOCK_OTAS = {
+    # Xiaomi TV Box S 3rd Gen (MiTV-AFMU0)
+    "Xiaomi/twilight/twilight:14/UKG3.250107.001/V816.0.25.7.22.UZFAABX:user/release-keys": (
+        "https://android.googleapis.com/packages/ota-api/package/fbc6a620d9d88823fa3b4b4257e7c765eb471cb1.zip",
+        "a69ae1fd08f4b0293061087be8fea60d27529f8579b45566455fd6eb3b84def2"),
+    "Xiaomi/twilight/twilight:14/UKG3.250826.001/V816.0.7.0.UZFAABX:user/release-keys": (
+        "https://android.googleapis.com/packages/ota-api/package/8eebe81e9e0de636b2521f4e18ab7971c995f2b0.zip",
+        "3ecb8dd5935dac43429ec8bf5dda8b3ae12f4c6d2698a0c828ad09f5ddac9b18"),
+    "Xiaomi/twilight/twilight:14/UKG3.250826.001/V816.0.11.0.UZFAABX:user/release-keys": (
+        "https://android.googleapis.com/packages/ota-api/package/3d463b9f43d2ae30edef351bfbbcb585da24e91f.zip",
+        "f5ddb14eb758f755f556c74a4379c403f08de87103623f5156ea4b6f2119f531"),
+}
+
+
 def expected_boot_fingerprint(dev, img_path):
     """The build fingerprint the shipped init_boot must match: read from the image,
     or the device's manual override if set."""

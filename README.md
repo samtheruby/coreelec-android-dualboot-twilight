@@ -68,7 +68,9 @@ After it restarts, set the device up again:
 ```
 python installer/install.py stage_magisk
 ```
-This installs the Magisk app and flashes the init_boot.img that grants root. It checks that the file matches your device's exact software version and stops if it does not. The device restarts into fastboot once more, flashes the file, and restarts into Android. Once the device reboots open the **Magisk app** to allow it to finish its setup. To check root worked after the reboot run:
+This installs the Magisk app and flashes the init_boot.img that grants root. You do not need a pre-patched image: the tool reads your device's exact software build, downloads just that build's stock `init_boot` from Google's OTA server (about 2 MB, checked against the OTA's own SHA-256 and against your device's build fingerprint), and patches it **on the device** with the bundled Magisk. The patched image and a `-STOCK.img` rollback copy are saved in `pulled_backups/` — keep both.
+
+Builds it knows (Box S 3rd Gen): `V816.0.25.7.22`, `V816.0.7.0`, `V816.0.11.0` (June 2026 patch). On another build it stops before touching anything and asks for `--ota-url <full OTA for your build>` or `--stock-init-boot <stock init_boot.img>`. An OTA's title can name a different version from the build it installs; only its `post-build` fingerprint counts (`python build/ota_fetch.py <url> --metadata`). The device restarts into fastboot once more, flashes the file, and restarts into Android. Once the device reboots open the **Magisk app** to allow it to finish its setup. To check root worked after the reboot run:
 ```
 adb shell su -c id
 ```

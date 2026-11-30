@@ -76,7 +76,31 @@ the image is gated on the way in:
    slot `_b`; flashing `init_boot_a` there would root the *inactive* slot and leave the
    running system unrooted.
 
-## Creating a patched image for a new device
+## Automatic: patch this unit's own init_boot (default when nothing bundled matches)
+
+Release bundles do not ship pre-patched images (they are build-specific and gitignored), and
+Xiaomi moves the build every few months, so `stage_magisk` normally builds one per unit:
+
+1. reads the unit's `ro.bootimage.build.fingerprint`;
+2. finds the full OTA for that build in `build/devices.py` `STOCK_OTAS` (or `--ota-url`), refuses
+   it unless its `post-build` equals the unit's fingerprint, and range-fetches only
+   `init_boot` (`build/ota_fetch.py`; SHA-256-checked against the OTA manifest and the pin);
+3. refuses the image unless the fingerprint inside it equals the unit's;
+4. runs the bundled Magisk APK's own `boot_patch.sh` on the unit (adb shell, no root);
+5. checks the result (unit SHA-256 == pulled copy, fingerprint unchanged, Magisk present in
+   the ramdisk), saves it plus a `-STOCK.img` rollback copy under `pulled_backups/`, and flashes.
+
+Standalone: `python installer/patch_init_boot.py [--ota-url URL | --stock-init-boot F] -o out.img`.
+
+Adding a new build: get its full-OTA URL (e.g. google-ota-prober with a slightly older
+fingerprint), confirm `python build/ota_fetch.py <url> --metadata` shows the right `post-build`,
+and add `fingerprint: (url, init_boot sha256)` to `STOCK_OTAS`.
+
+Magisk version: v30.7 is bundled and is reported working on V816.0.11.0. Do not swap in
+v31.1+ without changing the flow: 31.1 removed interactive root prompts, so `adb shell su`
+must be pre-granted in the app's Superuser tab or every root stage here will hang/fail.
+
+## Creating a patched image manually
 
 If the pre-patched image for your device is not included (or you want to patch against a newer firmware):
 
