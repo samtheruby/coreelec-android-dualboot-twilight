@@ -414,25 +414,28 @@ def stage_magisk(a):
                       os.path.join(ART, "init_boot_patched.img"),
                       os.path.join(HERE, "..", "init_boot_patched.img")]
         img = next((os.path.abspath(c) for c in candidates if os.path.exists(c)), None)
-        if img is None:
-            print(f"  (no init_boot image for {dev.name} found: expected "
-                  f"magisk/{dev.magisk_img})")
-            return None      # `all` skips the stage; a direct run exits non-zero (main)
-        # Bundled image -> the firmware match is a HARD gate. Nobody chose this file, the
-        # registry did, so a mismatch is a bug or the wrong bundle, not an informed choice.
-        want = devices.expected_boot_fingerprint(dev, img)
-        if want is None:
-            sys.exit(f"could not read the firmware fingerprint out of "
-                     f"{os.path.basename(img)} -- refusing to flash it blindly. Patch your "
-                     f"own init_boot for this unit and pass --magisk-img.")
-        if want != have_fp:
-            sys.exit(f"FIRMWARE MISMATCH -- refusing to flash {os.path.basename(img)}.\n"
-                     f"  this {dev.name} runs:  {have_fp or '(unknown)'}\n"
-                     f"  image patched from:    {want}\n"
-                     f"Flashing a mismatched init_boot can bootloop. Update the unit to that "
-                     f"build, or patch your own init_boot for THIS build and pass "
-                     f"--magisk-img.")
-        print(f"  firmware match OK: {have_fp}")
+        want = devices.expected_boot_fingerprint(dev, img) if img else None
+        if img and want == have_fp and not (a.ota_url or a.stock_init_boot):
+            # Bundled image for exactly this build -> use it (hard-gated above).
+            print(f"  firmware match OK: {have_fp}")
+        else:
+            # No bundled image for THIS build (the usual case: CI bundles ship none, and
+            # Xiaomi moves the build every few months). Patch the unit's own stock
+            # init_boot on the unit instead -- fingerprint-gated end to end.
+            if img:
+                print(f"  bundled {os.path.basename(img)} is for {want or '(unknown build)'}, "
+                      f"not this unit -- patching this unit's own init_boot instead.")
+            else:
+                print(f"  no bundled init_boot for {dev.name} -- patching this unit's own "
+                      f"init_boot instead.")
+            import patch_init_boot
+            os.makedirs(os.path.join(HERE, "..", "pulled_backups"), exist_ok=True)
+            tag = (have_fp.split("/")[4].split(":")[0] if have_fp.count("/") >= 4 else "unit")
+            img = os.path.abspath(os.path.join(
+                HERE, "..", "pulled_backups", f"{dev.slug}-init_boot-{tag}-magisk.img"))
+            patch_init_boot.build_patched(a.serial, img, a.ota_url or None,
+                                          a.stock_init_boot or None)
+            print(f"  firmware match OK (patched from this build's stock image): {have_fp}")
 
     check_boot_image(img)             # Android boot magic + plausible size
     bundle.verify(img)                # vs SHA256SUMS.txt, when the bundle ships one
@@ -830,6 +833,13 @@ def main():
                          "Omit to use the bundled image for the identified unit "
                          "(magisk/<per-device name>, see build/devices.py). A supplied "
                          "image only WARNS on a firmware mismatch instead of refusing.")
+    ap.add_argument("--ota-url", dest="ota_url", default="",
+                    help="stage_magisk: full OTA zip URL for THIS unit's build; its stock "
+                         "init_boot is range-fetched (~2 MB) and patched on the unit. "
+                         "Omit to look the build up in build/devices.py STOCK_OTAS.")
+    ap.add_argument("--stock-init-boot", dest="stock_init_boot", default="",
+                    help="stage_magisk: a STOCK init_boot.img you extracted for this build; "
+                         "patched on the unit with the bundled Magisk.")
     ap.add_argument("--fastboot-serial", dest="fastboot_serial", default="",
                     help="stage_magisk: fastboot device serial (auto-detected if omitted)")
     a = ap.parse_args()
