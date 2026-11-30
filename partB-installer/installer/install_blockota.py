@@ -40,10 +40,43 @@ MOD = M.find_source(os.path.join(HERE, "..", "modules", "blockota"),
 GLOBALS = {"ota_disable_automatic_update": "1", "auto_update_system": "0"}
 
 
+# Systemless removal. On the TV Box S 3rd Gen a Xiaomi system service
+# (com.xiaomi.mi_connect_service) force-enables a list of Xiaomi packages via
+# setApplicationEnabledSetting at EVERY boot, so the install-time `pm disable-user` is undone on
+# the first reboot (measured: enabled="3" on disk before the reboot, default/enabled after), and
+# the module's boot-time `pm` calls fail ("Failed transaction"). A Magisk `.replace` overlay on
+# the updater's priv-app directory makes the package not exist at all from the next boot on:
+# nothing to re-enable, nothing to run. Nothing on /system is modified; removing the module
+# (or --revert) restores it. Directory is taken from `pm path` at install time and recorded.
+OVERLAY_REC = f"{MDIR}/overlay_dir"
+
+
+def overlay_present(serial):
+    rec = M.su(serial, f"cat {OVERLAY_REC} 2>/dev/null")[0].strip()
+    return bool(rec) and M.su(serial, f"[ -f {MDIR}{rec}/.replace ] && echo y")[0].strip() == "y"
+
+
+def add_overlay(serial, apk_path):
+    d = os.path.dirname(apk_path.strip())
+    if not d.startswith(("/system/", "/system_ext/", "/product/", "/vendor/")):
+        print(f"  WARNING: unexpected updater location {apk_path!r} -- no overlay added")
+        return False
+    sysd = d if d.startswith("/system/") else "/system" + d     # Magisk mounts partitions under system/
+    M.su(serial, f"mkdir -p {MDIR}{sysd} && touch {MDIR}{sysd}/.replace && "
+                 f"chmod -R 0755 {MDIR}/system && chmod 0644 {MDIR}{sysd}/.replace && "
+                 f"echo {sysd} > {OVERLAY_REC}")
+    ok = overlay_present(serial)
+    print(f"  {'OK  ' if ok else 'FAIL'} overlay {sysd}/.replace (hides the updater from next boot)")
+    return ok
+
+
 def is_blocked(serial):
-    """True iff the updater is really disabled, per the package manager itself."""
+    """True iff the updater is really disabled, or hidden from the package manager entirely
+    by this module's overlay."""
     out, _ = M.su(serial, "pm list packages -d")
-    return f"package:{PKG}" in out.split()
+    if f"package:{PKG}" in out.split():
+        return True
+    return not M.su(serial, f"pm path {PKG}")[0].strip() and overlay_present(serial)
 
 
 def block(serial, tries=3):
@@ -93,6 +126,8 @@ def main():
     M.require_rooted_android(a.serial)
 
     if a.revert:
+        M.su(a.serial, f"rm -rf {MDIR}/system {OVERLAY_REC}")
+        print("  overlay removed (the updater reappears after the next reboot)")
         out, _ = M.su(a.serial, f"pm enable --user 0 {PKG}")
         print(f"  {out.strip() or '(no output)'}")
         print(f"Remove the module to fully undo:  adb -s {a.serial} shell su -c 'rm -rf {MDIR}'")
@@ -104,13 +139,21 @@ def main():
     # `pm path` prints the APK LOCATION, not the package name -- e.g. on the TV Box S 3rd Gen
     # it is /system/priv-app/updateservice/updateservice.apk, which does not contain PKG. Test
     # for empty output instead: pm path prints nothing at all for a missing package.
-    if not M.su(a.serial, f"pm path {PKG}")[0].strip():
+    apk = M.su(a.serial, f"pm path {PKG}")[0].strip()
+    if not apk and overlay_present(a.serial):
+        print(f"{PKG} is hidden by this module's overlay -- already blocked.")
+        verify(a.serial)
+        return
+    if not apk:
         print(f"{PKG} is not installed on this unit -- there is no Xiaomi updater to block.")
         print("Nothing to do. (stage2a is Xiaomi-only; the generic Google TV OTA block is "
               "blockgms, installed by stage2.)")
         return
 
     M.install(a.serial, MOD, MODID)
+    if not add_overlay(a.serial, apk.split(":", 1)[-1]):
+        print("  (continuing with the pm disable; it will NOT survive a reboot on units where "
+              "MiConnect re-enables the updater)")
 
     # THE point of this stage. Applied from adb, where the framework is up -- the module's
     # boot-time context cannot do this reliably (see modules/blockota/service.sh).
@@ -131,7 +174,9 @@ def main():
 def verify(serial):
     """True iff the updater is blocked. Prints the evidence."""
     blocked = is_blocked(serial)
-    print(f"  {'OK  ' if blocked else 'FAIL'} {PKG} disabled: {blocked}")
+    hidden = overlay_present(serial) and not M.su(serial, f"pm path {PKG}")[0].strip()
+    print(f"  {'OK  ' if blocked else 'FAIL'} {PKG} blocked: {blocked}"
+          f"{' (hidden by overlay)' if hidden else ''}")
     for k, v in GLOBALS.items():
         got = M.su(serial, f"settings get global {k}")[0].strip()
         print(f"  {'OK  ' if got == v else 'warn'} settings global {k}={got} (want {v})")
