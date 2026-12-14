@@ -66,7 +66,7 @@ def _ce_slot(env):
 
 
 def _boot_dev(slot):
-    return f"/dev/block/by-name/boot{slot}"
+    return f"/dev/boot{slot}"
 
 
 def scan():
