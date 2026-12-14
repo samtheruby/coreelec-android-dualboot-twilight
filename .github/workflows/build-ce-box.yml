@@ -1,0 +1,90 @@
+name: Build CoreELEC Box images
+
+# Standalone image generation; no device access or GitHub release publishing.
+on:
+  workflow_dispatch:
+    inputs:
+      nightly:
+        description: "Official CoreELEC nightly: latest or an 8-digit date (YYYYMMDD)"
+        required: true
+        default: latest
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  images:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+
+      - name: Install image tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq mtools dosfstools e2fsprogs util-linux fdisk
+
+      - name: Download and verify official nightly
+        id: fetch
+        working-directory: partB-installer
+        env:
+          CE_NIGHTLY: ${{ inputs.nightly }}
+        run: |
+          set -euo pipefail
+          python3 build/fetch_ce_payload.py --source nightly --version "$CE_NIGHTLY"
+
+      - name: Build only the four CoreELEC Box images
+        working-directory: partB-installer
+        run: |
+          set -euo pipefail
+          python3 build/build_boota_dtboa.py --device box
+          bash build/build_ce_flash.sh box
+          bash build/build_ce_storage.sh box
+
+      - name: Package images and checksums
+        working-directory: partB-installer
+        run: |
+          set -euo pipefail
+          mkdir -p ce-box-output
+          cp artifacts/box/{ce_flash.img.gz,ce_storage.img.gz,boota.img,dtboa.img} ce-box-output/
+          cp payload/ce_build.json ce-box-output/CE_BUILD.json
+          python3 - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          src = Path('artifacts/box')
+          out = Path('ce-box-output')
+          names = ['ce_flash.img', 'ce_storage.img', 'boota.img', 'dtboa.img']
+          def digest(p):
+              with p.open('rb') as f:
+                  return hashlib.file_digest(f, 'sha256').hexdigest()
+          images = {}
+          for name in names:
+              p = src / name
+              packaged = name + '.gz' if name.startswith('ce_') else name
+              images[packaged] = {'raw_bytes': p.stat().st_size, 'raw_sha256': digest(p)}
+          expected = {'ce_flash.img.gz': 1572864000, 'ce_storage.img.gz': 10737418240, 'dtboa.img': 131072}
+          for name, size in expected.items():
+              if images[name]['raw_bytes'] != size:
+                  raise SystemExit(f'Unexpected image size: {name}')
+          if not 0 < images['boota.img']['raw_bytes'] <= 67108864:
+              raise SystemExit('Kernel does not fit the expected boot partition')
+          (out / 'image-manifest.json').write_text(json.dumps({
+              'device': 'box', 'model': 'MiTV-AFMU0', 'source_commit': os.environ['GITHUB_SHA'],
+              'images': images,
+          }, indent=2) + '\n')
+          PY
+          cd ce-box-output
+          sha256sum ce_flash.img.gz ce_storage.img.gz boota.img dtboa.img CE_BUILD.json image-manifest.json > SHA256SUMS.txt
+          cat CE_BUILD.json
+          cat SHA256SUMS.txt
+
+      - name: Upload standalone image package
+        uses: actions/upload-artifact@v7
+        with:
+          name: ce-box-${{ steps.fetch.outputs.build }}
+          path: partB-installer/ce-box-output/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
